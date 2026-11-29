@@ -1,3 +1,4 @@
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
 import {
   getStagedInlineNavigationSessionToken,
   INLINE_NAVIGATION_SESSION_STAGED_EVENT,
@@ -147,11 +148,7 @@ export function wireInlineHostPageUrlSync(
 }
 
 function hasPreparedInlineDocument(iframe: HTMLIFrameElement): boolean {
-  try {
-    return !!iframe.contentDocument?.querySelector(
-      'script[data-uhv-inline-nav-bridge="1"]',
-    );
-  } catch {
-    return false;
-  }
+  return !!tryGetIframeDocument(iframe)?.querySelector(
+    'script[data-uhv-inline-nav-bridge="1"]',
+  );
 }

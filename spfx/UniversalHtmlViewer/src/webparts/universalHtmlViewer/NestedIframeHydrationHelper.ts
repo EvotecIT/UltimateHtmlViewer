@@ -1,3 +1,6 @@
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
+import { matchesReportExtension } from './ReportFileExtensionHelper';
+import { GzipReportError } from './ReportHtmlResponseHelper';
 import { isUrlAllowed, UrlValidationOptions } from './UrlHelper';
 import { resolveInlineNavigationTarget } from './InlineNavigationHelper';
 import {
@@ -23,6 +26,7 @@ export interface INestedIframeHydrationOptions {
   loadInlineHtml: (
     sourceUrl: string,
     baseUrlForRelativeLinks: string,
+    signal?: AbortSignal,
   ) => Promise<string | undefined>;
   onDiagnosticsEvent?: (eventName: NestedIframeHydrationDiagnosticEvent) => void;
 }
@@ -32,6 +36,13 @@ export function wireNestedIframeHydration(
 ): () => void {
   let observer: MutationObserver | undefined;
   const frameCleanupMap = new Map<HTMLIFrameElement, () => void>();
+  const frameRequests = new Map<HTMLIFrameElement, AbortController>();
+  const startRequest = (frame: HTMLIFrameElement): AbortController => {
+    frameRequests.get(frame)?.abort();
+    const controller = new AbortController();
+    frameRequests.set(frame, controller);
+    return controller;
+  };
   const mutationScanDebounceMs = 40;
   let scheduledScanTimeoutId: number | undefined;
 
@@ -78,6 +89,8 @@ export function wireNestedIframeHydration(
         return;
       }
 
+      frameRequests.get(frame)?.abort();
+      frameRequests.delete(frame);
       cleanup();
       frameCleanupMap.delete(frame);
     });
@@ -104,11 +117,13 @@ export function wireNestedIframeHydration(
         frame,
         options,
         frameCleanupMap,
+        startRequest,
       );
       hydrateNestedFrame(
         frame,
         iframeDocument.baseURI || options.currentPageUrl,
         options,
+        startRequest,
       );
     });
   }
@@ -127,6 +142,7 @@ export function wireNestedIframeHydration(
           const target = mutation.target as Element;
           if (target && target.tagName.toLowerCase() === 'iframe') {
             const frame = target as HTMLIFrameElement;
+            frameRequests.get(frame)?.abort();
             frame.removeAttribute('data-uhv-nested-state');
             frame.removeAttribute('data-uhv-nested-src');
             frame.removeAttribute(INLINE_NAVIGATION_TOKEN_ATTRIBUTE);
@@ -174,6 +190,8 @@ export function wireNestedIframeHydration(
       cleanup();
     });
     frameCleanupMap.clear();
+    frameRequests.forEach((controller) => controller.abort());
+    frameRequests.clear();
   };
 }
 
@@ -181,6 +199,7 @@ function hydrateNestedFrame(
   frame: HTMLIFrameElement,
   baseUrl: string,
   options: INestedIframeHydrationOptions,
+  startRequest: (frame: HTMLIFrameElement) => AbortController,
 ): void {
   const rawSrc = getFrameSource(frame);
   if (!rawSrc || rawSrc.startsWith('#')) {
@@ -208,8 +227,9 @@ function hydrateNestedFrame(
   const hydrationSource = rawSrc;
   emitDiagnosticsEvent(options, 'nestedHydrationStarted');
 
+  const { signal } = startRequest(frame);
   options
-    .loadInlineHtml(normalizedUrl, normalizedUrl)
+    .loadInlineHtml(normalizedUrl, normalizedUrl, signal)
     .then((inlineHtml) => {
       if (!frame.isConnected) {
         return;
@@ -218,7 +238,7 @@ function hydrateNestedFrame(
         emitDiagnosticsEvent(options, 'nestedHydrationStaleResultIgnored');
         return;
       }
-      if (frame.getAttribute('data-uhv-nested-state') !== 'processing') {
+      if (signal.aborted || frame.getAttribute('data-uhv-nested-state') !== 'processing') {
         return;
       }
       if (!inlineHtml || inlineHtml.trim().length === 0) {
@@ -231,7 +251,7 @@ function hydrateNestedFrame(
       frame.setAttribute('data-uhv-nested-state', 'done');
       emitDiagnosticsEvent(options, 'nestedHydrationSucceeded');
     })
-    .catch(() => {
+    .catch((error) => {
       if (!frame.isConnected) {
         return;
       }
@@ -239,12 +259,21 @@ function hydrateNestedFrame(
         emitDiagnosticsEvent(options, 'nestedHydrationStaleResultIgnored');
         return;
       }
-      if (frame.getAttribute('data-uhv-nested-state') === 'processing') {
+      if (!signal.aborted && frame.getAttribute('data-uhv-nested-state') === 'processing') {
+        showNestedGzipError(frame, error);
         frame.removeAttribute(INLINE_NAVIGATION_TOKEN_ATTRIBUTE);
         frame.setAttribute('data-uhv-nested-state', 'failed');
         emitDiagnosticsEvent(options, 'nestedHydrationFailed');
       }
     });
+}
+
+function showNestedGzipError(frame: HTMLIFrameElement, error: unknown): void {
+  if (error instanceof GzipReportError) {
+    const message = document.createElement('p');
+    message.textContent = error.message;
+    frame.srcdoc = message.outerHTML;
+  }
 }
 
 function getFrameSource(frame: HTMLIFrameElement): string {
@@ -260,6 +289,7 @@ function ensureNestedFrameNavigationWired(
   frame: HTMLIFrameElement,
   options: INestedIframeHydrationOptions,
   frameCleanupMap: Map<HTMLIFrameElement, () => void>,
+  startRequest: (frame: HTMLIFrameElement) => AbortController,
 ): void {
   if (frameCleanupMap.has(frame)) {
     return;
@@ -374,8 +404,9 @@ function ensureNestedFrameNavigationWired(
       const navigationSource = targetUrl;
       emitDiagnosticsEvent(options, 'nestedNavigationStarted');
 
+      const { signal } = startRequest(frame);
       options
-        .loadInlineHtml(targetUrl, targetUrl)
+        .loadInlineHtml(targetUrl, targetUrl, signal)
         .then((inlineHtml) => {
           if (!frame.isConnected) {
             return;
@@ -384,7 +415,7 @@ function ensureNestedFrameNavigationWired(
             emitDiagnosticsEvent(options, 'nestedNavigationStaleResultIgnored');
             return;
           }
-          if (frame.getAttribute('data-uhv-nested-state') !== 'processing') {
+          if (signal.aborted || frame.getAttribute('data-uhv-nested-state') !== 'processing') {
             return;
           }
           if (!inlineHtml || inlineHtml.trim().length === 0) {
@@ -397,7 +428,7 @@ function ensureNestedFrameNavigationWired(
           frame.setAttribute('data-uhv-nested-state', 'done');
           emitDiagnosticsEvent(options, 'nestedNavigationSucceeded');
         })
-        .catch(() => {
+        .catch((error) => {
           if (!frame.isConnected) {
             return;
           }
@@ -405,9 +436,12 @@ function ensureNestedFrameNavigationWired(
             emitDiagnosticsEvent(options, 'nestedNavigationStaleResultIgnored');
             return;
           }
-          frame.removeAttribute(INLINE_NAVIGATION_TOKEN_ATTRIBUTE);
-          frame.setAttribute('data-uhv-nested-state', 'failed');
-          emitDiagnosticsEvent(options, 'nestedNavigationFailed');
+          if (!signal.aborted) {
+            showNestedGzipError(frame, error);
+            frame.removeAttribute(INLINE_NAVIGATION_TOKEN_ATTRIBUTE);
+            frame.setAttribute('data-uhv-nested-state', 'failed');
+            emitDiagnosticsEvent(options, 'nestedNavigationFailed');
+          }
         });
     };
     const frameWindow = tryGetIframeWindow(frame);
@@ -495,13 +529,6 @@ function emitDiagnosticsEvent(
   }
 }
 
-function tryGetIframeDocument(iframe: HTMLIFrameElement): Document | undefined {
-  try {
-    return iframe.contentDocument || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function tryGetIframeWindow(iframe: HTMLIFrameElement): Window | undefined {
   try {
@@ -517,15 +544,15 @@ function resetNestedFrameScrollPosition(frame: HTMLIFrameElement, depth: number 
   }
 
   try {
+    const frameDocument = tryGetIframeDocument(frame);
+    if (!frameDocument) {
+      return;
+    }
     const frameWindow = frame.contentWindow;
     if (frameWindow) {
       frameWindow.scrollTo(0, 0);
     }
 
-    const frameDocument = frame.contentDocument;
-    if (!frameDocument) {
-      return;
-    }
     if (frameDocument.documentElement) {
       frameDocument.documentElement.scrollTop = 0;
       frameDocument.documentElement.scrollLeft = 0;
@@ -557,32 +584,12 @@ function isInlineNavigablePath(
   pathname: string,
   allowedExtensions?: string[],
 ): boolean {
-  const extension = getPathExtension(pathname);
-  if (!extension) {
-    return false;
-  }
-
-  const normalizedAllowed: string[] = (allowedExtensions || [])
+  const normalizedAllowed = (allowedExtensions || [])
     .map((entry) => (entry.startsWith('.') ? entry.toLowerCase() : `.${entry.toLowerCase()}`))
     .filter((entry) => entry.length > 1);
-
-  if (normalizedAllowed.length > 0) {
-    return normalizedAllowed.includes(extension);
-  }
-
-  return extension === '.html' || extension === '.htm' || extension === '.aspx';
+  return matchesReportExtension(pathname, normalizedAllowed.length ? normalizedAllowed : undefined);
 }
 
-function getPathExtension(pathname: string): string {
-  const normalized = (pathname || '').toLowerCase();
-  const lastSlash = normalized.lastIndexOf('/');
-  const lastDot = normalized.lastIndexOf('.');
-  if (lastDot === -1 || lastDot < lastSlash) {
-    return '';
-  }
-
-  return normalized.substring(lastDot);
-}
 
 function stripQueryParam(url: string, paramName: string): string {
   const normalizedName = (paramName || '').trim();

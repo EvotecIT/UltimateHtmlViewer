@@ -1,3 +1,4 @@
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
 import { HeightMode } from './UrlHelper';
 
 export interface IInlineFrameLayoutOptions {
@@ -206,12 +207,4 @@ function stabilizeHeight(nextHeight: number, previousHeight: number): number {
   }
 
   return previousHeight - rounded >= decreaseThreshold ? rounded : previousHeight;
-}
-
-function tryGetIframeDocument(iframe: HTMLIFrameElement): Document | undefined {
-  try {
-    return iframe.contentDocument || undefined;
-  } catch {
-    return undefined;
-  }
 }

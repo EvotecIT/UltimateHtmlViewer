@@ -1,4 +1,7 @@
+import { throwIfReportAborted } from './ReportHtmlResponseHelper';
+
 export interface IInlineExternalScriptsOptions {
+  signal?: AbortSignal;
   enabled?: boolean;
   allowedHosts?: string[];
   cacheTtlMs?: number;
@@ -44,6 +47,7 @@ export async function inlineAllowedExternalScripts(
     return html;
   }
 
+  throwIfReportAborted(options.signal);
   try {
     const hasDoctype: boolean = /^\s*<!doctype/i.test(html);
     const parser = new DOMParser();
@@ -91,6 +95,7 @@ export async function inlineAllowedExternalScripts(
 
     return hasDoctype ? `<!DOCTYPE html>${rebuiltHtml}` : rebuiltHtml;
   } catch {
+    throwIfReportAborted(options.signal);
     return html;
   }
 }
@@ -199,13 +204,37 @@ async function loadExternalScriptText(
   );
 
   for (const candidateUrl of candidateUrls) {
-    const scriptText = await loadSingleExternalScriptText(candidateUrl, pageUrl, options);
+    throwIfReportAborted(options?.signal);
+    const request = loadSingleExternalScriptText(candidateUrl, pageUrl, options);
+    const scriptText = await waitForScript(request, options?.signal);
+    throwIfReportAborted(options?.signal);
     if (scriptText) {
       return { scriptText, sourceUrl: candidateUrl };
     }
   }
 
   return { scriptText: '', sourceUrl: '' };
+}
+
+async function waitForScript(request: Promise<string>, signal?: AbortSignal): Promise<string> {
+  if (!signal) {
+    return request;
+  }
+
+  let abort: () => void;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason ?? new DOMException('Report loading was cancelled.', 'AbortError'));
+    if (signal.aborted) {
+      abort();
+    } else {
+      signal.addEventListener('abort', abort, { once: true });
+    }
+  });
+  try {
+    return await Promise.race([request, cancelled]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
 }
 
 function getExternalScriptCandidateUrls(scriptUrl: string): string[] {

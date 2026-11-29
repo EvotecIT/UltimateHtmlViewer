@@ -10,6 +10,12 @@ import {
 } from '@microsoft/sp-property-pane';
 
 import styles from './UniversalHtmlViewerWebPart.module.scss';
+import { createGzipReportProgress } from './GzipReportProgressHelper';
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
+import { getGzipReportDownloadName, isGzipReportPath } from './ReportFileExtensionHelper';
+import {
+  getInflatedReportLimitBytes, GzipReportError, MAX_INFLATED_REPORT_MIB, throwIfReportAborted,
+} from './ReportHtmlResponseHelper';
 import {
   buildActionLinkHtml,
   buildMessageHtml,
@@ -39,8 +45,10 @@ import {
   ILoadSharePointInlineContentOptions,
   loadSharePointFileContentForBlobUrl,
   loadSharePointFileContentForInline,
+  loadSharePointReportForDownload,
 } from './SharePointInlineContentHelper';
 import { extractTitleFromHtml } from './PageTitleHelper';
+import { SharePointReportFileError } from './SharePointFileResponseHelper';
 import {
   prepareInlineNavigationSessionHtml,
   stageInlineNavigationSessionToken,
@@ -101,6 +109,9 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
   private readonly historyScrollRestorationOwnerId: string = `uhv-history-${nextPageTitleSyncOwnerId++}`;
   private hasLoggedAnyHttpsWarning: boolean = false;
   private activeInlineBlobUrl: string | undefined;
+  private inlineRenderController?: AbortController;
+  private reportDownloadController?: AbortController;
+  private reportDownloadTarget?: string;
   private readonly pageTitleSyncOwnerId: string = `uhv-title-${nextPageTitleSyncOwnerId++}`;
   private renderRequestId: number = 0;
   private renderDisposed: boolean = false;
@@ -630,7 +641,7 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
                 }),
                 PropertyPaneTextField('allowedFileExtensions', {
                   label: 'Allowed file extensions (comma-separated)',
-                  description: 'Optional file extensions, e.g. .html, .htm, .aspx',
+                  description: 'Allowing .html or .htm also allows its gzip form. You can specify .html.gz or .htm.gz directly.',
                   disabled: isPresetLocked,
                   onGetErrorMessage: (value?: string): string =>
                     validateAllowedFileExtensions(value),
@@ -684,6 +695,13 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
                   min: 0,
                   max: 120,
                   step: 1,
+                }),
+                PropertyPaneSlider('maxInflatedReportMiB', {
+                  label: 'Maximum expanded gzip report size (MiB)',
+                  min: 1,
+                  max: MAX_INFLATED_REPORT_MIB,
+                  step: 1,
+                  disabled: !isInlineContentMode,
                 }),
                 PropertyPaneSlider('inlineContentCacheTtlSeconds', {
                   label: 'Inline content cache TTL (seconds)',
@@ -774,6 +792,8 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
 
   private async renderAsync(renderRequestId: number): Promise<void> {
     this.normalizeInlineDeepLinkConfiguration(this.properties);
+    this.inlineRenderController?.abort();
+    this.reportDownloadController?.abort();
     this.invalidateRefreshRequests();
     this.clearInitialDeepLinkScrollLock();
     this.resetDeepLinkScrollLockDiagnostics();
@@ -926,6 +946,16 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
       return;
     }
 
+    const namedGzip = isGzipReportPath(new URL(initialContentUrl, pageUrl).pathname);
+    if (namedGzip && !isInlineContentDeliveryMode(contentDeliveryMode)) {
+      this.clearRefreshTimer();
+      this.domElement.innerHTML = buildMessageHtml(
+        'Gzip reports require a SharePoint file content or blob rendering mode.',
+        '', styles.universalHtmlViewer, styles.message,
+      );
+      return;
+    }
+
     const iframeHeightStyle: string = this.getIframeHeightStyle(effectiveProps);
     const cacheBusterMode: CacheBusterMode = effectiveProps.cacheBusterMode || 'None';
     this.lastCacheBusterMode = cacheBusterMode;
@@ -944,49 +974,42 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
     let inlineHtml: string | undefined;
     let inlineNavigationToken: string | undefined;
     let iframeUrl: string = resolvedUrl;
+    let isGzip = namedGzip;
     if (isInlineContentDeliveryMode(contentDeliveryMode)) {
+      const controller = new AbortController();
+      this.inlineRenderController = controller;
+      const progress = createGzipReportProgress(this.domElement, controller, styles.fallback);
+      if (namedGzip && effectiveProps.showLoadingIndicator !== false) {
+        progress.update({ inflatedBytes: 0 });
+      }
+      const loadOptions = this.getInlineContentOptions(effectiveProps, false, validationOptions);
+      loadOptions.signal = controller.signal;
+      loadOptions.onGzipProgress = (value) => {
+        isGzip = true;
+        if (effectiveProps.showLoadingIndicator !== false) {
+          progress.update(value);
+        }
+      };
       try {
-        if (contentDeliveryMode === 'SharePointFileBlobUrl') {
-          inlineHtml = await loadSharePointFileContentForBlobUrl(
-            this.context.spHttpClient,
-            this.context.pageContext.web.absoluteUrl,
-            resolvedUrl,
-            initialContentUrl,
-            pageUrl,
-            SPHttpClient.configurations.v1,
-            this.getInlineContentOptions(
-              effectiveProps,
-              false,
-              validationOptions.allowedPathPrefixes,
-            ),
-          );
-          if (!this.isRenderRequestCurrent(renderRequestId)) {
-            return;
-          }
-          const preparedSession = prepareInlineNavigationSessionHtml(inlineHtml);
-          inlineHtml = preparedSession.html;
-          inlineNavigationToken = preparedSession.navigationToken;
+        const renderBlob = contentDeliveryMode === 'SharePointFileBlobUrl';
+        const load = renderBlob ? loadSharePointFileContentForBlobUrl : loadSharePointFileContentForInline;
+        const html = await load(
+          this.context.spHttpClient,
+          this.context.pageContext.web.absoluteUrl,
+          resolvedUrl,
+          initialContentUrl,
+          pageUrl,
+          SPHttpClient.configurations.v1,
+          loadOptions,
+        );
+        if (!this.isRenderRequestCurrent(renderRequestId)) {
+          return;
+        }
+        const preparedSession = prepareInlineNavigationSessionHtml(html);
+        inlineHtml = preparedSession.html;
+        inlineNavigationToken = preparedSession.navigationToken;
+        if (renderBlob) {
           iframeUrl = this.createInlineBlobUrl(inlineHtml);
-        } else {
-          inlineHtml = await loadSharePointFileContentForInline(
-            this.context.spHttpClient,
-            this.context.pageContext.web.absoluteUrl,
-            resolvedUrl,
-            initialContentUrl,
-            pageUrl,
-            SPHttpClient.configurations.v1,
-            this.getInlineContentOptions(
-              effectiveProps,
-              false,
-              validationOptions.allowedPathPrefixes,
-            ),
-          );
-          if (!this.isRenderRequestCurrent(renderRequestId)) {
-            return;
-          }
-          const preparedSession = prepareInlineNavigationSessionHtml(inlineHtml);
-          inlineHtml = preparedSession.html;
-          inlineNavigationToken = preparedSession.navigationToken;
         }
       } catch (error) {
         if (!this.isRenderRequestCurrent(renderRequestId)) {
@@ -995,11 +1018,15 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
         this.clearRefreshTimer();
         this.clearIframeLoadTimeout();
         this.clearInitialDeepLinkScrollLock();
-        const statusCode = this.getInlineLoadErrorStatusCode(error);
+        const statusCode = error instanceof GzipReportError ? undefined : this.getInlineLoadErrorStatusCode(error);
         const isAccessDenied = statusCode === 401 || statusCode === 403;
+        const gzipMessage = controller.signal.aborted ? 'Report loading was cancelled.' :
+          error instanceof GzipReportError ? error.message : undefined;
         const resetToDefaultHtml = this.buildResetToDefaultDashboardHtml(pageUrl);
-        const accessHelpHtml = `${buildOpenInNewTabHtml(
-          initialContentUrl,
+        const accessUrl = isAccessDenied && error instanceof SharePointReportFileError
+          ? error.alternateFileUrl || initialContentUrl : initialContentUrl;
+        const accessHelpHtml = gzipMessage ? resetToDefaultHtml : `${buildOpenInNewTabHtml(
+          accessUrl,
           styles.fallback,
           styles.fallbackLink,
           'Open file in SharePoint / Request access',
@@ -1012,7 +1039,7 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
         this.domElement.innerHTML = buildMessageHtml(
           isAccessDenied
             ? 'UniversalHtmlViewer: You do not have access to this report page.'
-            : 'UniversalHtmlViewer: Failed to load HTML from SharePoint file API.',
+            : gzipMessage || 'UniversalHtmlViewer: Failed to load HTML from SharePoint file API.',
           `${accessHelpHtml}${this.buildDiagnosticsHtml(
             this.buildDiagnosticsData({
               htmlSourceMode,
@@ -1033,6 +1060,11 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
           styles.message,
         );
         return;
+      } finally {
+        progress.remove();
+        if (this.inlineRenderController === controller) {
+          this.inlineRenderController = undefined;
+        }
       }
     }
 
@@ -1065,7 +1097,8 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
       contentDeliveryMode === 'SharePointFileContent' ? inlineHtml : undefined,
       inlineNavigationToken,
     );
-    this.setupIframeLoadFallback(iframeUrl, effectiveProps);
+    this.syncGzipReportDownloadAction(isGzip, initialContentUrl, pageUrl, effectiveProps);
+    this.setupReportIframeLoadFallback(isGzip, iframeUrl, initialContentUrl, pageUrl, effectiveProps);
     this.setupAutoRefresh(
       initialContentUrl,
       cacheBusterMode,
@@ -1124,6 +1157,7 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
       loadInlineHtml: async (
         sourceUrl: string,
         baseUrlForRelativeLinks: string,
+        signal?: AbortSignal,
       ): Promise<string | undefined> => {
         try {
           const inlineHtml = await loadSharePointFileContentForInline(
@@ -1133,16 +1167,21 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
             baseUrlForRelativeLinks,
             this.getCurrentPageUrl(),
             SPHttpClient.configurations.v1,
-            this.getInlineContentOptions(
-              this.lastEffectiveProps || this.properties,
-              false,
-              this.lastValidationOptions?.allowedPathPrefixes,
-            ),
+            {
+              ...this.getInlineContentOptions(this.lastEffectiveProps || this.properties),
+              signal,
+            },
           );
           this.lastInlineContentLoadError = '';
           return inlineHtml;
         } catch (error) {
+          if (signal?.aborted) {
+            return undefined;
+          }
           this.lastInlineContentLoadError = this.formatInlineContentLoadError(error);
+          if (error instanceof GzipReportError) {
+            throw error;
+          }
           return undefined;
         }
       },
@@ -1158,88 +1197,80 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
     props: IUniversalHtmlViewerWebPartProps,
     bypassInlineContentCache: boolean = false,
     refreshRequestId?: number,
+    monitorIframeLoad?: boolean,
   ): Promise<boolean> {
     const contentDeliveryMode: ContentDeliveryMode = this.getContentDeliveryMode(props);
     if (!isInlineContentDeliveryMode(contentDeliveryMode)) {
       return false;
     }
-    try {
-      const baseUrlForRelativeLinks: string = sourceUrl;
-      if (contentDeliveryMode === 'SharePointFileBlobUrl') {
-        const blobHtml = await loadSharePointFileContentForBlobUrl(
-          this.context.spHttpClient,
-          this.context.pageContext.web.absoluteUrl,
-          sourceUrl,
-          baseUrlForRelativeLinks,
-          pageUrl,
-          SPHttpClient.configurations.v1,
-          this.getInlineContentOptions(
-            props,
-            bypassInlineContentCache,
-            this.lastValidationOptions?.allowedPathPrefixes,
-          ),
-        );
-        if (
-          refreshRequestId !== undefined &&
-          !this.isRefreshRequestCurrent(refreshRequestId)
-        ) {
-          return false;
-        }
-        const preparedSession = prepareInlineNavigationSessionHtml(blobHtml);
-        this.lastInlineContentLoadError = '';
-        this.syncPageTitleFromHtml(preparedSession.html, props);
-        stageInlineNavigationSessionToken(iframe, preparedSession.navigationToken);
-        iframe.removeAttribute('srcdoc');
-        this.replaceInlineBlobFrameLocation(
-          iframe,
-          this.createInlineBlobUrl(preparedSession.html),
-        );
-        return true;
+    this.lastGzipLoadMessage = undefined;
+    const controller = this.refreshAbortController || new AbortController();
+    const progress = createGzipReportProgress(this.domElement, controller, styles.fallback);
+    let isGzip = false;
+    const loadOptions = this.getInlineContentOptions(props, bypassInlineContentCache);
+    loadOptions.signal = controller.signal;
+    loadOptions.onGzipProgress = (value) => {
+      isGzip = true;
+      if (props.showLoadingIndicator !== false) {
+        progress.update(value);
       }
-
-      const inlineHtml = await loadSharePointFileContentForInline(
+    };
+    try {
+      const renderBlob = contentDeliveryMode === 'SharePointFileBlobUrl';
+      const load = renderBlob ? loadSharePointFileContentForBlobUrl : loadSharePointFileContentForInline;
+      const html = await load(
         this.context.spHttpClient,
         this.context.pageContext.web.absoluteUrl,
         sourceUrl,
-        baseUrlForRelativeLinks,
+        sourceUrl,
         pageUrl,
         SPHttpClient.configurations.v1,
-        this.getInlineContentOptions(
-          props,
-          bypassInlineContentCache,
-          this.lastValidationOptions?.allowedPathPrefixes,
-        ),
+        loadOptions,
       );
-      if (
-        refreshRequestId !== undefined &&
-        !this.isRefreshRequestCurrent(refreshRequestId)
-      ) {
+      if (this.domElement.querySelector('iframe') !== iframe || (
+        refreshRequestId !== undefined && !this.isRefreshRequestCurrent(refreshRequestId)
+      )) {
         return false;
       }
-      const preparedSession = prepareInlineNavigationSessionHtml(inlineHtml);
+      const preparedSession = prepareInlineNavigationSessionHtml(html);
       this.lastInlineContentLoadError = '';
       this.syncPageTitleFromHtml(preparedSession.html, props);
       stageInlineNavigationSessionToken(iframe, preparedSession.navigationToken);
-      iframe.srcdoc = preparedSession.html;
+      if (monitorIframeLoad) {
+        this.setupReportIframeLoadFallback(isGzip, sourceUrl, sourceUrl, pageUrl, props, true);
+      }
+      if (renderBlob) {
+        iframe.removeAttribute('srcdoc');
+        this.replaceInlineBlobFrameLocation(iframe, this.createInlineBlobUrl(preparedSession.html));
+      } else {
+        iframe.srcdoc = preparedSession.html;
+      }
+      this.syncGzipReportDownloadAction(isGzip, sourceUrl, pageUrl, props);
       return true;
     } catch (error) {
       if (
         refreshRequestId === undefined ||
         this.isRefreshRequestCurrent(refreshRequestId)
       ) {
-        this.lastInlineContentLoadError = this.formatInlineContentLoadError(error);
+        this.lastGzipLoadMessage = controller.signal.aborted ? 'Report loading was cancelled.' :
+          error instanceof GzipReportError ? error.message : undefined;
+        this.lastInlineContentLoadError = this.lastGzipLoadMessage || this.formatInlineContentLoadError(error);
       }
       return false;
+    } finally {
+      progress.remove();
     }
   }
 
   private getInlineContentOptions(
     props: IUniversalHtmlViewerWebPartProps,
     bypassCache: boolean = false,
-    effectiveAllowedPathPrefixes?: string[],
+    validationOptions = this.lastValidationOptions,
   ): ILoadSharePointInlineContentOptions {
     return {
       cacheTtlMs: this.getInlineContentCacheTtlMs(props),
+      maxInflatedBytes: getInflatedReportLimitBytes(props.maxInflatedReportMiB),
+      validationOptions,
       bypassCache,
       enforceStrictInlineCsp: props.enforceStrictInlineCsp === true,
       inlineExternalScripts: props.inlineExternalScripts === true,
@@ -1254,12 +1285,108 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
         props.allowedFileExtensions,
       ),
       rewriteInlineAnchorAllowedPathPrefixes:
-        effectiveAllowedPathPrefixes || this.parsePathPrefixes(props.allowedPathPrefixes),
+        validationOptions?.allowedPathPrefixes || this.parsePathPrefixes(props.allowedPathPrefixes),
       rewriteInlineAnchorDeepLinkQueryParamName: this.getInlineDeepLinkParamName(props),
       rewriteInlineAnchorPreservedHostQueryParamNames:
         this.getInlineAnchorPreservedHostQueryParamNames(props),
     };
   }
+  private syncGzipReportDownloadAction(
+    isGzip: boolean, sourceUrl: string, pageUrl: string, props: IUniversalHtmlViewerWebPartProps,
+  ): void {
+    const currentButton = this.domElement.querySelector('[data-uhv-action="download-html"]');
+    const url = new URL(sourceUrl, pageUrl);
+    const target = isGzip ? `${url.origin}${url.pathname}` : undefined;
+    if (currentButton && target && target === this.reportDownloadTarget) {
+      return;
+    }
+    this.reportDownloadController?.abort();
+    this.reportDownloadTarget = target;
+    currentButton?.remove();
+    const toolbar = this.domElement.querySelector(`.${styles.chromeRight}`);
+    if (isGzip && toolbar && props.showOpenInNewTab !== false) {
+      toolbar.insertAdjacentHTML('beforeend', this.buildGzipReportDownloadButton());
+      this.attachGzipReportDownload(sourceUrl, pageUrl, props);
+    }
+  }
+
+  private setupReportIframeLoadFallback(
+    isGzip: boolean, frameUrl: string, sourceUrl: string, pageUrl: string,
+    props: IUniversalHtmlViewerWebPartProps, waitForNextLoad: boolean = false,
+  ): void {
+    const fallback = isGzip ? {
+      actionsHtml: this.buildGzipReportFallbackHtml(sourceUrl, pageUrl, props),
+      attach: () => this.attachGzipReportDownload(sourceUrl, pageUrl, props),
+    } : undefined;
+    this.setupIframeLoadFallback(frameUrl, props, fallback, waitForNextLoad);
+  }
+
+  private buildGzipReportDownloadButton(): string {
+    return `<button class="${styles.actionButton}" type="button" data-uhv-action="download-html">Download HTML</button>`;
+  }
+
+  private buildGzipReportFallbackHtml(
+    sourceUrl: string, pageUrl: string, props: IUniversalHtmlViewerWebPartProps,
+  ): string {
+    const link = this.shouldEnableInlineDeepLinks(props)
+      ? buildPageUrlWithInlineDeepLink({
+        pageUrl, targetUrl: sourceUrl, queryParamName: props.inlineDeepLinkParamName,
+      })
+      : undefined;
+    return `${link ? buildOpenInNewTabHtml(link, styles.fallback, styles.fallbackLink) : ''}${this.buildGzipReportDownloadButton()}`;
+  }
+
+  private attachGzipReportDownload(
+    sourceUrl: string, pageUrl: string, props: IUniversalHtmlViewerWebPartProps,
+  ): void {
+    const button = this.domElement.querySelector<HTMLButtonElement>('[data-uhv-action="download-html"]');
+    if (!button) {
+      return;
+    }
+    button.addEventListener('click', () => {
+      this.reportDownloadController?.abort();
+      const controller = new AbortController();
+      this.reportDownloadController = controller;
+      button.disabled = true;
+      const progress = createGzipReportProgress(this.domElement, controller, styles.fallback);
+      progress.update({ inflatedBytes: 0 });
+      loadSharePointReportForDownload(
+        this.context.spHttpClient, this.context.pageContext.web.absoluteUrl, sourceUrl, pageUrl,
+        SPHttpClient.configurations.v1,
+        { ...this.getInlineContentOptions(props), signal: controller.signal, onGzipProgress: progress.update },
+      ).then((html) => {
+        throwIfReportAborted(controller.signal);
+        const link = document.createElement('a');
+        // A BOM preserves the decoded text if the report declared a legacy charset.
+        // This URL is used only for a download, never as a top-level HTML document.
+        link.download = getGzipReportDownloadName(sourceUrl, pageUrl);
+        const objectUrl = URL.createObjectURL(new Blob(['\uFEFF', html], { type: 'application/octet-stream' }));
+        link.href = objectUrl;
+        link.hidden = true;
+        document.body.appendChild(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        }
+      }).catch((error) => {
+        if (!controller.signal.aborted && button.isConnected) {
+          const status = document.createElement('div');
+          status.setAttribute('role', 'alert');
+          status.textContent = this.formatInlineContentLoadError(error);
+          button.insertAdjacentElement('afterend', status);
+        }
+      }).finally(() => {
+        button.disabled = false;
+        progress.remove();
+        if (this.reportDownloadController === controller) {
+          this.reportDownloadController = undefined;
+        }
+      });
+    });
+  }
+
   private getInlineAnchorPreservedHostQueryParamNames(
     props: IUniversalHtmlViewerWebPartProps,
   ): string[] {
@@ -1523,7 +1650,7 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
       return directMessage;
     }
 
-    const statusCode = this.getInlineLoadErrorStatusCode(error);
+    const statusCode = error instanceof GzipReportError ? undefined : this.getInlineLoadErrorStatusCode(error);
     if (statusCode !== undefined) {
       return `Inline content load failed with status ${statusCode}.`;
     }
@@ -1922,7 +2049,7 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
     };
 
     try {
-      const iframeDocument = iframe.contentDocument;
+      const iframeDocument = tryGetIframeDocument(iframe);
       if (!iframeDocument) {
         return metrics;
       }
@@ -1967,6 +2094,8 @@ export default class UniversalHtmlViewerWebPart extends UniversalHtmlViewerWebPa
   protected onDispose(): void {
     this.renderDisposed = true;
     this.renderRequestId += 1;
+    this.inlineRenderController?.abort();
+    this.reportDownloadController?.abort();
     this.configureInlineDeepLinkPopState(false);
     this.clearInitialDeepLinkScrollLock('dispose');
     this.clearNestedIframeHydration();

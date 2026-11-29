@@ -53,6 +53,7 @@ export interface IUniversalHtmlViewerWebPartProps {
   cacheBusterMode?: CacheBusterMode;
   cacheBusterParamName?: string;
   inlineContentCacheTtlSeconds?: number;
+  maxInflatedReportMiB?: number;
   enforceStrictInlineCsp?: boolean;
   inlineExternalScripts?: boolean;
   inlineExternalScriptAllowedHosts?: string;
@@ -114,6 +115,7 @@ export interface ITenantConfig {
   cacheBusterMode?: CacheBusterMode;
   cacheBusterParamName?: string;
   inlineContentCacheTtlSeconds?: number;
+  maxInflatedReportMiB?: number;
   enforceStrictInlineCsp?: boolean;
   inlineExternalScripts?: boolean;
   inlineExternalScriptAllowedHosts?: string;

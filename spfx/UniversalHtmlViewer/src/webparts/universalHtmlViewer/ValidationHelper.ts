@@ -112,8 +112,8 @@ export function validateAllowedFileExtensions(value?: string): string {
 
   for (const entry of entries) {
     const normalized = entry.startsWith('.') ? entry : `.${entry}`;
-    if (!/^\.[a-z0-9]+$/i.test(normalized)) {
-      return `Invalid extension: "${entry}". Use values like .html, .htm, .aspx.`;
+    if (!/^\.(?:[a-z0-9]+|html?\.gz)$/i.test(normalized)) {
+      return `Invalid extension: "${entry}". Use values like .html, .htm.gz, .aspx.`;
     }
   }
 

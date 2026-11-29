@@ -1,3 +1,4 @@
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
 import {
   IRewriteInlineNavigationAnchorHrefsOptions,
   isInlineNavigationAnchorRewriteCurrent,
@@ -38,7 +39,7 @@ export function wireInlineAnchorRuntimeRewrite(
 
   const rewriteCurrentAnchors = (): void => {
     scanTimeoutId = undefined;
-    const frameDocument = tryGetFrameDocument(options.iframe);
+    const frameDocument = tryGetIframeDocument(options.iframe);
     if (!frameDocument) {
       return;
     }
@@ -74,7 +75,7 @@ export function wireInlineAnchorRuntimeRewrite(
     observer?.disconnect();
     observer = undefined;
 
-    const frameDocument = tryGetFrameDocument(options.iframe);
+    const frameDocument = tryGetIframeDocument(options.iframe);
     if (!frameDocument?.documentElement) {
       return;
     }
@@ -203,13 +204,6 @@ function getUrlFileName(value: string, baseUrl: string): string {
   }
 }
 
-function tryGetFrameDocument(iframe: HTMLIFrameElement): Document | undefined {
-  try {
-    return iframe.contentDocument || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function getFrameWindow(iframe: HTMLIFrameElement): Window | undefined {
   try {

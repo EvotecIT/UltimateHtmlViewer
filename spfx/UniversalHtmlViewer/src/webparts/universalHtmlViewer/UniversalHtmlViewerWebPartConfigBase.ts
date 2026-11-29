@@ -27,6 +27,7 @@ const tenantMergeDefaultValues: Record<string, boolean | number> = {
   iframeLoadTimeoutSeconds: 10,
   refreshIntervalMinutes: 0,
   inlineContentCacheTtlSeconds: 15,
+  maxInflatedReportMiB: 256,
   enforceStrictInlineCsp: false,
   inlineExternalScripts: false,
   lockPresetSettings: false,

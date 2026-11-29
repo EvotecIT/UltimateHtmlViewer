@@ -52,6 +52,7 @@
         "cacheBusterMode": "FileLastModified",
         "cacheBusterParamName": "v",
         "inlineContentCacheTtlSeconds": 15,
+        "maxInflatedReportMiB": 256,
         "enforceStrictInlineCsp": false,
         "inlineExternalScripts": false,
         "inlineExternalScriptAllowedHosts": "",

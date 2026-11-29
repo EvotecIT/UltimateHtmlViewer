@@ -85,7 +85,8 @@ Contributor skills (repo-local playbooks): `skills/README.md`
 - Render mode selection: `SharePointFileContent` (inline `srcdoc`) or `SharePointFileBlobUrl` (`blob:` iframe). `DirectUrl` remains a legacy/expert option for external scenarios.
 - Deep-link support with shareable page URLs via `?uhvPage=...` (disabled by default; enable with `allowQueryStringPageOverride`).
 - Nested iframe hydration for report wrappers.
-- Extension-aware inline navigation (`.html`, `.htm`, `.aspx` by default).
+- Extension-aware inline navigation (`.html`, `.htm`, `.aspx` by default), including `.html.gz` and `.htm.gz` reports.
+- [Store and open compressed HTML reports](Website/content/project-docs/docs/compressed-reports.md) with the same viewer controls.
 - FRE/runtime-safe inline navigation bridge for `srcdoc` content hosted in modern SharePoint pages.
 - SharePoint-backed report browser source mode for folder/file discovery without creating one page per report.
 - Strong URL policy controls: `StrictTenant`, `Allowlist`, `AnyHttps`.

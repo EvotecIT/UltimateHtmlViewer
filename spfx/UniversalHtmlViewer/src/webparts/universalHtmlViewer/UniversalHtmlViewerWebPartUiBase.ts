@@ -2,6 +2,7 @@
 import { escape } from '@microsoft/sp-lodash-subset';
 import { SPHttpClient } from '@microsoft/sp-http';
 import styles from './UniversalHtmlViewerWebPart.module.scss';
+import { isGzipReportPath } from './ReportFileExtensionHelper';
 import {
   applyImportedConfigToProps,
   buildConfigExport,
@@ -715,7 +716,8 @@ export abstract class UniversalHtmlViewerWebPartUiBase extends UniversalHtmlView
     item: ISharePointReportBrowserItem,
     view: ReportBrowserDefaultView,
   ): string {
-    const label = view === 'Files' && item.relativePath ? item.relativePath : item.name;
+    const fileLabel = view === 'Files' && item.relativePath ? item.relativePath : item.name;
+    const label = isGzipReportPath(fileLabel) ? `${fileLabel.slice(0, -3)} (gzip)` : fileLabel;
     const modifiedLabel = item.timeLastModified
       ? new Date(item.timeLastModified).toLocaleString()
       : '';
@@ -779,13 +781,14 @@ export abstract class UniversalHtmlViewerWebPartUiBase extends UniversalHtmlView
 
     this.lastCacheBusterMode = cacheBusterMode;
     this.setLoadingVisible(true);
-    this.setupIframeLoadFallback(filePath, props);
     const refreshResult = await this.refreshIframe(
       filePath,
       cacheBusterMode,
       cacheBusterParamName,
       currentPageUrl,
       true,
+      true,
+      false,
       true,
     );
     if (refreshResult === 'updated') {
@@ -942,13 +945,14 @@ export abstract class UniversalHtmlViewerWebPartUiBase extends UniversalHtmlView
     this.lastCacheBusterMode = cacheBusterMode;
 
     this.setLoadingVisible(true);
-    this.setupIframeLoadFallback(url, props);
     const refreshResult = await this.refreshIframe(
       url,
       cacheBusterMode,
       cacheBusterParamName,
       currentPageUrl,
       true,
+      true,
+      false,
       true,
     );
     if (refreshResult === 'updated') {
@@ -989,7 +993,7 @@ export abstract class UniversalHtmlViewerWebPartUiBase extends UniversalHtmlView
   protected showInlineNavigationFailure(): void {
     this.clearIframeLoadTimeout();
     this.setLoadingVisible(false);
-    const message = 'Unable to load the selected report. The current report remains displayed.';
+    const message = this.lastGzipLoadMessage || 'Unable to load the selected report. The current report remains displayed.';
     const statusElement: HTMLElement | null =
       this.domElement.querySelector('[data-uhv-report-status]') ||
       this.domElement.querySelector('[data-uhv-status]');

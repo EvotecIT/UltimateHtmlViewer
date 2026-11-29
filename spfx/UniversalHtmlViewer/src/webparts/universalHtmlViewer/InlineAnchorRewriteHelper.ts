@@ -15,6 +15,8 @@ export interface IRewriteInlineNavigationAnchorHrefsOptions {
   deepLinkQueryParamName?: string;
 }
 
+import { matchesReportExtension } from './ReportFileExtensionHelper';
+
 export const SHAREPOINT_TRANSIENT_HOST_QUERY_PARAM_NAMES: string[] = [
   'ct',
   'e',
@@ -263,8 +265,7 @@ function resolveInlineAnchorTargetUrl(
     return undefined;
   }
 
-  const extension = getPathExtension(target.pathname);
-  if (!isExtensionAllowed(extension, allowedFileExtensions)) {
+  if (!matchesReportExtension(target.pathname, normalizeAnchorExtensions(allowedFileExtensions))) {
     return undefined;
   }
 
@@ -302,21 +303,13 @@ function getDeepLinkQueryValueLength(targetUrl: string, pageUrl: URL): number {
   }
 }
 
-function isExtensionAllowed(extension: string, allowedFileExtensions?: string[]): boolean {
-  if (!extension) {
-    return false;
-  }
-
+function normalizeAnchorExtensions(allowedFileExtensions?: string[]): string[] | undefined {
   const normalizedAllowed = (allowedFileExtensions || [])
     .map((entry) => (entry || '').trim().toLowerCase())
     .filter((entry) => entry.length > 0)
     .map((entry) => (entry.startsWith('.') ? entry : `.${entry}`));
 
-  if (normalizedAllowed.length > 0) {
-    return normalizedAllowed.includes(extension);
-  }
-
-  return extension === '.html' || extension === '.htm' || extension === '.aspx';
+  return normalizedAllowed.length ? normalizedAllowed : undefined;
 }
 
 function isInsideBaseDirectory(target: URL, baseUrl: string): boolean {
@@ -367,15 +360,4 @@ function getAbsoluteUrlWithoutQuery(url: string, pageUrl: string): string {
   } catch {
     return url;
   }
-}
-
-function getPathExtension(pathname: string): string {
-  const normalizedPath = (pathname || '').toLowerCase();
-  const lastSlash = normalizedPath.lastIndexOf('/');
-  const lastDot = normalizedPath.lastIndexOf('.');
-  if (lastDot === -1 || lastDot < lastSlash) {
-    return '';
-  }
-
-  return normalizedPath.substring(lastDot);
 }

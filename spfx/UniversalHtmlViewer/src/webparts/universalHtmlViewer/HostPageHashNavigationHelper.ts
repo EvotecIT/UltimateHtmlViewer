@@ -1,3 +1,4 @@
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
 import {
   findSamePageHashTarget,
   isSamePageHashHref,
@@ -148,13 +149,5 @@ function scrollElementToTop(element: HTMLElement, top: number): boolean {
     return element.scrollTop === top;
   } catch {
     return false;
-  }
-}
-
-function tryGetIframeDocument(iframe: HTMLIFrameElement): Document | undefined {
-  try {
-    return iframe.contentDocument || undefined;
-  } catch {
-    return undefined;
   }
 }

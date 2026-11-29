@@ -50,6 +50,24 @@ describe('ExternalScriptInliningHelper', () => {
     expect(result).not.toContain('src="https://cdnjs.cloudflare.com/ajax/libs/jquery');
   });
 
+  it('cancels one report waiting on a script without interrupting the shared request', async () => {
+    let finish: (value: unknown) => void;
+    const mockFetch = jest.fn().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: mockFetch });
+    const controller = new AbortController();
+    const html = '<html><head><script src="./report.js"></script></head></html>';
+    const render = (signal?: AbortSignal): Promise<string> => inlineAllowedExternalScripts(
+      html, baseUrlForRelativeLinks, pageUrl, { enabled: true, signal },
+    );
+    const cancelled = expect(render(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    const continuing = render();
+    controller.abort();
+    await cancelled;
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    finish({ ok: true, text: async () => 'window.reportReady = true;' });
+    await expect(continuing).resolves.toContain('window.reportReady = true;');
+  });
+
   it('includes credentials for same-origin SharePoint script assets', async () => {
     const mockFetch = jest.fn().mockResolvedValue({
       ok: true,

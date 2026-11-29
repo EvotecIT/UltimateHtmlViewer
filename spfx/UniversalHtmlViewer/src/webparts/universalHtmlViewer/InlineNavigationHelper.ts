@@ -1,3 +1,5 @@
+import { tryGetIframeDocument } from './IframeDomAccessHelper';
+import { matchesReportExtension } from './ReportFileExtensionHelper';
 import { isUrlAllowed, UrlValidationOptions } from './UrlHelper';
 import {
   INLINE_NAVIGATION_ORIGINAL_HREF_ATTRIBUTE,
@@ -604,32 +606,12 @@ function isInlineNavigablePath(
   pathname: string,
   allowedExtensions?: string[],
 ): boolean {
-  const extension = getPathExtension(pathname);
-  if (!extension) {
-    return false;
-  }
-
-  const normalizedAllowed: string[] = (allowedExtensions || [])
+  const normalizedAllowed = (allowedExtensions || [])
     .map((entry) => (entry.startsWith('.') ? entry.toLowerCase() : `.${entry.toLowerCase()}`))
     .filter((entry) => entry.length > 1);
-
-  if (normalizedAllowed.length > 0) {
-    return normalizedAllowed.includes(extension);
-  }
-
-  return extension === '.html' || extension === '.htm' || extension === '.aspx';
+  return matchesReportExtension(pathname, normalizedAllowed.length ? normalizedAllowed : undefined);
 }
 
-function getPathExtension(pathname: string): string {
-  const normalized = (pathname || '').toLowerCase();
-  const lastSlash = normalized.lastIndexOf('/');
-  const lastDot = normalized.lastIndexOf('.');
-  if (lastDot === -1 || lastDot < lastSlash) {
-    return '';
-  }
-
-  return normalized.substring(lastDot);
-}
 
 function stripQueryParam(url: string, paramName: string): string {
   const normalizedName: string = (paramName || '').trim();
@@ -661,13 +643,6 @@ function suppressInterceptedNavigationEvent(event: Event): void {
   mutableEvent.returnValue = false;
 }
 
-function tryGetIframeDocument(iframe: HTMLIFrameElement): Document | undefined {
-  try {
-    return iframe.contentDocument || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function tryGetIframeWindow(iframe: HTMLIFrameElement): Window | undefined {
   try {
