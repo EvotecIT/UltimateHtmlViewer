@@ -210,6 +210,7 @@ describe('UniversalHtmlViewerWebPart report browser filter', () => {
     expect(webPart.onNavigatedToUrl).not.toHaveBeenCalled();
     expect(webPart.updateOpenInNewTabLink).not.toHaveBeenCalled();
     expect(webPart.setupAutoRefresh).not.toHaveBeenCalled();
+    expect(webPart.setupIframeLoadFallback).not.toHaveBeenCalled();
     expect(webPart.clearIframeLoadTimeout).toHaveBeenCalled();
     expect(webPart.domElement.querySelector('[data-uhv-report-status]')?.textContent).toContain(
       'current report remains displayed',

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines */
 import { escape } from '@microsoft/sp-lodash-subset';
+import { hasOpaqueIframeSandbox, tryGetIframeDocument } from './IframeDomAccessHelper';
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
 import styles from './UniversalHtmlViewerWebPart.module.scss';
 import { buildOpenInNewTabHtml, buildMessageHtml } from './MarkupHelper';
@@ -165,6 +166,9 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
     return minutes * 60 * 1000;
   }
 
+  protected refreshAbortController?: AbortController;
+  protected lastGzipLoadMessage?: string;
+
   protected async refreshIframe(
     baseUrl: string,
     cacheBusterMode: CacheBusterMode,
@@ -173,14 +177,22 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
     resetInlineScrollToTop: boolean = false,
     preserveHostScrollPosition: boolean = false,
     bypassInlineContentCache: boolean = false,
+    monitorIframeLoad: boolean = false,
   ): Promise<RefreshIframeResult> {
     const refreshRequestId = this.nextRefreshRequestId();
+    this.refreshAbortController = new AbortController();
     this.refreshInProgress = true;
     try {
       this.clearHostScrollRestoreOnLoadListener();
       const iframe: HTMLIFrameElement | null = this.domElement.querySelector('iframe');
       if (!iframe) {
         return 'failed';
+      }
+
+      const effectiveProps = this.lastEffectiveProps || this.properties;
+      const contentDeliveryMode = this.getContentDeliveryMode(effectiveProps);
+      if (monitorIframeLoad || isInlineContentDeliveryMode(contentDeliveryMode)) {
+        this.clearIframeLoadTimeout();
       }
 
       const hostScrollPosition = preserveHostScrollPosition
@@ -199,12 +211,6 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
         return 'stale';
       }
 
-      const effectiveProps: IUniversalHtmlViewerWebPartProps =
-        this.lastEffectiveProps || this.properties;
-      const contentDeliveryMode: ContentDeliveryMode = this.getContentDeliveryMode(
-        effectiveProps,
-      );
-
       if (isInlineContentDeliveryMode(contentDeliveryMode)) {
         const updatedFromContent: boolean = await this.trySetIframeSrcDocFromSource(
           iframe,
@@ -213,6 +219,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
           effectiveProps,
           bypassInlineContentCache,
           refreshRequestId,
+          monitorIframeLoad,
         );
         if (!this.isRefreshRequestCurrent(refreshRequestId)) {
           return 'stale';
@@ -256,6 +263,9 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
         });
       }
 
+      if (monitorIframeLoad) {
+        this.setupIframeLoadFallback(refreshedUrl, effectiveProps, undefined, true);
+      }
       activeIframe.src = refreshedUrl;
       this.updateStatusBadge(this.lastValidationOptions, cacheBusterMode, this.lastEffectiveProps);
       return 'updated';
@@ -276,6 +286,8 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
   }
 
   private nextRefreshRequestId(): number {
+    this.refreshAbortController?.abort();
+    this.refreshAbortController = undefined;
     const currentRequestId = Number.isFinite(this.refreshRequestId)
       ? this.refreshRequestId
       : 0;
@@ -284,7 +296,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
   }
 
   protected resetIframeScrollPosition(iframe: HTMLIFrameElement, targetUrl?: string): void {
-    if (hasUrlHash(targetUrl)) {
+    if (hasUrlHash(targetUrl) || hasOpaqueIframeSandbox(iframe)) {
       return;
     }
 
@@ -319,6 +331,9 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
     }
   }
   protected getIframeDeepMaxScrollTop(iframe: HTMLIFrameElement): number {
+    if (hasOpaqueIframeSandbox(iframe)) {
+      return 0;
+    }
     let maxTop = 0;
 
     try {
@@ -345,7 +360,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
   }
   protected resetIframeDeepScrollPosition(iframe: HTMLIFrameElement): void {
     try {
-      this.resetDocumentDeepScrollPosition(iframe.contentDocument);
+      this.resetDocumentDeepScrollPosition(tryGetIframeDocument(iframe));
     } catch {
       return;
     }
@@ -568,6 +583,9 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
     const result: Record<string, unknown> = {
       element: this.describeScrollElement(iframe),
     };
+    if (hasOpaqueIframeSandbox(iframe)) {
+      return { ...result, windowAccess: 'blocked', documentAccess: 'blocked' };
+    }
     try {
       const iframeWindow = iframe.contentWindow;
       result.windowTop = iframeWindow?.scrollY || 0;
@@ -629,6 +647,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
     _props: IUniversalHtmlViewerWebPartProps,
     _bypassInlineContentCache: boolean = false,
     _refreshRequestId?: number,
+    _monitorIframeLoad?: boolean,
   ): Promise<boolean> {
     return false;
   }
@@ -647,6 +666,8 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
   protected setupIframeLoadFallback(
     url: string,
     effectiveProps?: IUniversalHtmlViewerWebPartProps,
+    reportFallback?: { actionsHtml: string; attach: () => void },
+    waitForNextLoad: boolean = false,
   ): void {
     this.clearIframeLoadFallbackLifecycle();
 
@@ -666,6 +687,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
       state: this.iframeLoadFallbackState,
       iframe,
       timeoutMs: timeoutSeconds * 1000,
+      waitForNextLoad,
       setTimeoutFn: (handler: () => void, timeoutMs: number): number =>
         window.setTimeout(handler, timeoutMs),
       clearTimeoutFn: (timeoutId: number): void => {
@@ -680,7 +702,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
         this.clearRefreshTimer();
         this.domElement.innerHTML = buildMessageHtml(
           'UniversalHtmlViewer: The content did not load in time. It may be blocked by SharePoint security headers.',
-          `${buildOpenInNewTabHtml(url, styles.fallback, styles.fallbackLink)}${this.buildDiagnosticsHtml(
+          `${reportFallback?.actionsHtml ?? buildOpenInNewTabHtml(url, styles.fallback, styles.fallbackLink)}${this.buildDiagnosticsHtml(
             this.buildDiagnosticsData({
               resolvedUrl: url,
               timeoutSeconds,
@@ -690,6 +712,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
           styles.universalHtmlViewer,
           styles.message,
         );
+        reportFallback?.attach();
       },
     });
     this.iframeLoadTimeoutId = this.iframeLoadFallbackState.timeoutId;
@@ -1061,7 +1084,7 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
       if (element instanceof HTMLIFrameElement) {
         let nestedDocument: Document | undefined;
         try {
-          nestedDocument = element.contentDocument || undefined;
+          nestedDocument = tryGetIframeDocument(element);
         } catch {
           nestedDocument = undefined;
         }
@@ -1109,11 +1132,11 @@ export abstract class UniversalHtmlViewerWebPartRuntimeBase extends UniversalHtm
       if (element instanceof HTMLIFrameElement) {
         let nestedDocument: Document | undefined;
         try {
-          const nestedWindow = element.contentWindow;
+          const nestedWindow = hasOpaqueIframeSandbox(element) ? undefined : element.contentWindow;
           if (nestedWindow) {
             nestedWindow.scrollTo(0, 0);
           }
-          nestedDocument = element.contentDocument || undefined;
+          nestedDocument = tryGetIframeDocument(element);
         } catch {
           // Ignore nested iframe cross-origin errors.
           nestedDocument = undefined;

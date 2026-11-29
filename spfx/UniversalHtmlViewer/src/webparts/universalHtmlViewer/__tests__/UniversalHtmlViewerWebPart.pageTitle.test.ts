@@ -153,10 +153,11 @@ describe('UniversalHtmlViewerWebPart page title sync', () => {
     pushStateSpy.mockRestore();
   });
 
-  it('replaces an active blob frame location without adding iframe history', () => {
+  it('replaces an active sandboxed blob frame location without adding iframe history', () => {
     const webPart = createWebPart();
     const replace = jest.fn();
     const iframe = {
+      getAttribute: () => 'allow-scripts',
       contentWindow: {
         location: {
           replace,

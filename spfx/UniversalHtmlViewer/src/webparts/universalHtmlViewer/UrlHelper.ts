@@ -1,3 +1,4 @@
+import { matchesReportExtension } from './ReportFileExtensionHelper';
 import { getQueryStringParam } from './QueryStringHelper';
 
 export type HtmlSourceMode =
@@ -460,22 +461,9 @@ function normalizePathForOutput(pathname: string): string {
 }
 
 function isExtensionAllowed(pathname: string, allowedExtensions: string[]): boolean {
-  const normalized: string = pathname.toLowerCase();
-  if (normalized.endsWith('/')) {
-    return false;
-  }
-
-  const lastSlash = normalized.lastIndexOf('/');
-  const lastDot = normalized.lastIndexOf('.');
-  if (lastDot === -1 || lastDot < lastSlash) {
-    return false;
-  }
-
-  const extension: string = normalized.substring(lastDot);
-  const normalizedAllowed = allowedExtensions.map((ext) =>
+  return matchesReportExtension(pathname, allowedExtensions.map((ext) =>
     ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`,
-  );
-  return normalizedAllowed.includes(extension);
+  ));
 }
 
 function isHostAllowed(hostname: string, allowedHosts?: string[]): boolean {

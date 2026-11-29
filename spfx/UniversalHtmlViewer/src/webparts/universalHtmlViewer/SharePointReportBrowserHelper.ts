@@ -2,6 +2,8 @@ import type { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
 import { ReportBrowserDefaultView } from './UniversalHtmlViewerTypes';
 import { buildSharePointFolderByPathApiUrl } from './SharePointResourcePathHelper';
 
+import { DEFAULT_REPORT_EXTENSIONS, expandReportExtensions } from './ReportFileExtensionHelper';
+
 export interface ISharePointReportBrowserItem {
   name: string;
   serverRelativeUrl: string;
@@ -565,7 +567,7 @@ function normalizeAllowedExtensions(allowedExtensions: string[]): string[] {
     .map((extension) => extension.trim().toLowerCase())
     .filter((extension) => extension.length > 0)
     .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`));
-  return normalized.length > 0 ? normalized : ['.html', '.htm', '.aspx'];
+  return expandReportExtensions(normalized.length > 0 ? normalized : DEFAULT_REPORT_EXTENSIONS);
 }
 
 function isAllowedReportFile(

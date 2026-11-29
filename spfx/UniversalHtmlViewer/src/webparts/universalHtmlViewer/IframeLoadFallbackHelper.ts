@@ -1,3 +1,5 @@
+import { hasOpaqueIframeSandbox } from './IframeDomAccessHelper';
+
 export interface IIframeLoadFallbackState {
   timeoutId?: number;
   iframe?: HTMLIFrameElement;
@@ -8,6 +10,7 @@ export interface ISetupIframeLoadFallbackLifecycleOptions {
   state: IIframeLoadFallbackState;
   iframe?: HTMLIFrameElement;
   timeoutMs: number;
+  waitForNextLoad?: boolean;
   onLoad: () => void;
   onTimeout: () => void;
   setTimeoutFn: (handler: () => void, timeoutMs: number) => number;
@@ -51,7 +54,7 @@ export function setupIframeLoadFallbackLifecycleState(
   options.state.loadHandler = onIframeLoad;
 
   options.state.timeoutId = options.setTimeoutFn(() => {
-    if (isIframeNavigationAlreadyComplete(iframe)) {
+    if (!options.waitForNextLoad && isIframeNavigationAlreadyComplete(iframe)) {
       onIframeLoad();
       return;
     }
@@ -59,12 +62,15 @@ export function setupIframeLoadFallbackLifecycleState(
     options.onTimeout();
   }, options.timeoutMs);
 
-  if (isIframeNavigationAlreadyComplete(iframe)) {
+  if (!options.waitForNextLoad && isIframeNavigationAlreadyComplete(iframe)) {
     onIframeLoad();
   }
 }
 
 function isIframeNavigationAlreadyComplete(iframe: HTMLIFrameElement): boolean {
+  if (hasOpaqueIframeSandbox(iframe)) {
+    return false;
+  }
   try {
     const iframeWindow = iframe.contentWindow;
     const iframeDocument = iframe.contentDocument;

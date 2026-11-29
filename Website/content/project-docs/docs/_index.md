@@ -10,6 +10,7 @@ UltimateHtmlViewer, implemented as UniversalHtmlViewer, is an SPFx web part for 
 
 - [Project overview](./overview/)
 - [Install](./install/)
+- [Compressed HTML reports](./compressed-reports/)
 - [Back to project overview](/projects/ultimatehtmlviewer/)
 
 ## Notes

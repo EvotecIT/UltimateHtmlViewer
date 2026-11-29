@@ -27,6 +27,7 @@ export interface IInlineModeBehaviorOptions {
   loadInlineHtml: (
     sourceUrl: string,
     baseUrlForRelativeLinks: string,
+    signal?: AbortSignal,
   ) => Promise<string | undefined>;
   onNestedDiagnosticsEvent?: (eventName: NestedIframeHydrationDiagnosticEvent) => void;
 }

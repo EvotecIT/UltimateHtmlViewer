@@ -1,3 +1,4 @@
+import { DEFAULT_REPORT_EXTENSIONS, expandReportExtensions } from './ReportFileExtensionHelper';
 import {
   SHAREPOINT_TRANSIENT_HOST_QUERY_PARAM_NAMES,
 } from './InlineAnchorRewriteHelper';
@@ -21,10 +22,10 @@ export function getInlineNavigationBridgeScript(
 ): string {
   const serializedBaseUrl = JSON.stringify(baseUrlForRelativeLinks || '');
   const serializedAllowedExtensions = JSON.stringify(
-    (allowedFileExtensions.length > 0 ? allowedFileExtensions : ['.html', '.htm', '.aspx'])
+    expandReportExtensions((allowedFileExtensions.length > 0 ? allowedFileExtensions : DEFAULT_REPORT_EXTENSIONS)
       .map((extension) => extension.trim().toLowerCase())
       .filter((extension) => extension.length > 0)
-      .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`)),
+      .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`))),
   );
   const serializedAllowedPathPrefixes = JSON.stringify(
     allowedPathPrefixes.map((prefix) => prefix.trim()).filter((prefix) => prefix.length > 0),

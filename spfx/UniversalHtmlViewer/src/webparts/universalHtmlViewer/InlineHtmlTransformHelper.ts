@@ -1,3 +1,4 @@
+import { matchesReportExtension } from './ReportFileExtensionHelper';
 import { appendAdditionalCspHostSources } from './InlineCspSourceHelper';
 import {
   getCanonicalHostPageUrl,
@@ -413,23 +414,12 @@ function shouldNeutralizeNestedIframeSource(rawSrc: string): boolean {
 
   try {
     const parsed = new URL(rawSrc, 'https://placeholder.local/');
-    const extension = getPathExtension(parsed.pathname);
-    return extension === '.html' || extension === '.htm' || extension === '.aspx';
+    return matchesReportExtension(parsed.pathname);
   } catch {
     return false;
   }
 }
 
-function getPathExtension(pathname: string): string {
-  const normalizedPath = (pathname || '').toLowerCase();
-  const lastSlash = normalizedPath.lastIndexOf('/');
-  const lastDot = normalizedPath.lastIndexOf('.');
-  if (lastDot === -1 || lastDot < lastSlash) {
-    return '';
-  }
-
-  return normalizedPath.substring(lastDot);
-}
 
 function getHistoryCompatibilityShimScript(): string {
   return [

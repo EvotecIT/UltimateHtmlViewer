@@ -42,6 +42,7 @@ const numberRanges: Record<string, { min: number; max: number }> = {
   iframeLoadTimeoutSeconds: { min: 0, max: 60 },
   refreshIntervalMinutes: { min: 0, max: 120 },
   inlineContentCacheTtlSeconds: { min: 0, max: 300 },
+  maxInflatedReportMiB: { min: 1, max: 512 },
   reportBrowserMaxItems: { min: 1, max: 1000 },
 };
 
@@ -71,6 +72,7 @@ const numberKeys = new Set<string>([
   'iframeLoadTimeoutSeconds',
   'refreshIntervalMinutes',
   'inlineContentCacheTtlSeconds',
+  'maxInflatedReportMiB',
   'reportBrowserMaxItems',
 ]);
 
@@ -255,6 +257,7 @@ export function buildConfigExport(
     cacheBusterMode: props.cacheBusterMode || 'None',
     cacheBusterParamName: props.cacheBusterParamName || 'v',
     inlineContentCacheTtlSeconds: props.inlineContentCacheTtlSeconds ?? 15,
+    maxInflatedReportMiB: props.maxInflatedReportMiB ?? 256,
     enforceStrictInlineCsp: props.enforceStrictInlineCsp === true,
     inlineExternalScripts: props.inlineExternalScripts === true,
     inlineExternalScriptAllowedHosts: props.inlineExternalScriptAllowedHosts || '',

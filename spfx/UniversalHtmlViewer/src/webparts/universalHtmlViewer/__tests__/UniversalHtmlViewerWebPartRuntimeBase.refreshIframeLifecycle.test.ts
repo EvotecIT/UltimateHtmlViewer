@@ -96,6 +96,24 @@ describe('UniversalHtmlViewerWebPartRuntimeBase refreshIframe lifecycle', () => 
     );
   });
 
+  it('clears an old iframe timeout before waiting for SharePoint file metadata', async () => {
+    const container = document.createElement('div');
+    container.appendChild(document.createElement('iframe'));
+    const runtime = createRuntimeHarness(container);
+    runtime.properties.contentDeliveryMode = 'SharePointFileContent';
+    runtime.clearIframeLoadTimeout = jest.fn();
+    let finish: ((url: string) => void) | undefined;
+    runtime.resolveUrlWithCacheBuster = () => new Promise<string>((resolve) => { finish = resolve; });
+    runtime.trySetIframeSrcDocFromSource.mockResolvedValue(true);
+
+    const url = 'https://contoso.sharepoint.com/sites/TestSite1/SiteAssets/Inventory.html.gz';
+    const refresh = runtime.refreshIframe(url, 'FileLastModified', 'v', url);
+    expect(runtime.clearIframeLoadTimeout).toHaveBeenCalledTimes(1);
+    expect(runtime.trySetIframeSrcDocFromSource).not.toHaveBeenCalled();
+    finish?.(url);
+    await expect(refresh).resolves.toBe('updated');
+  });
+
   it('clears previous host-scroll restore load listener before wiring a new one', async () => {
     const iframe = document.createElement('iframe');
     const addEventListenerSpy = jest.spyOn(iframe, 'addEventListener');

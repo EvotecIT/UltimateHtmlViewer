@@ -107,7 +107,7 @@ describe('InlineNavigationBridgeScript', () => {
     expect(script).toContain("target !== '_self'");
     expect(script).toContain('event.metaKey || event.ctrlKey || event.shiftKey || event.altKey');
     expect(script).toContain('target.host.toLowerCase() !== parsedBase.host.toLowerCase()');
-    expect(script).toContain("var allowedFileExtensions = [\".html\"];");
+    expect(script).toContain("var allowedFileExtensions = [\".html\",\".html.gz\"];");
     expect(script).toContain("var configuredAllowedPathPrefixes = [\"/sites/Test/SiteAssets/Reports/\"];");
     expect(eligibilityIndex).toBeGreaterThan(-1);
     expect(nativeBehaviorIndex).toBeGreaterThan(eligibilityIndex);

@@ -1,4 +1,4 @@
-import type { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
+import type { SPHttpClient } from '@microsoft/sp-http';
 import {
   prepareInlineHtmlForBlobUrl,
   prepareInlineHtmlForSrcDoc,
@@ -7,23 +7,23 @@ import {
   clearExternalScriptInliningCacheForTests,
   inlineAllowedExternalScripts,
 } from './ExternalScriptInliningHelper';
-import { buildSharePointFileByPathApiUrl } from './SharePointResourcePathHelper';
 import {
   buildInlineHtmlCacheKey,
   InlineHtmlRenderMode,
 } from './InlineHtmlCacheKeyHelper';
+
+import { throwIfReportAborted } from './ReportHtmlResponseHelper';
+import { ISharePointReportReadOptions, readSharePointReport } from './SharePointFileResponseHelper';
+import { isUrlAllowed } from './UrlHelper';
 
 interface IInlineHtmlCacheEntry {
   html: string;
   expiresAt: number;
 }
 
-export interface ILoadSharePointInlineContentOptions {
+export interface ILoadSharePointInlineContentOptions extends ISharePointReportReadOptions {
   cacheTtlMs?: number;
   bypassCache?: boolean;
-  maxRetryAttempts?: number;
-  retryBaseDelayMs?: number;
-  retryMaxDelayMs?: number;
   enforceStrictInlineCsp?: boolean;
   inlineExternalScripts?: boolean;
   inlineExternalScriptAllowedHosts?: string[];
@@ -39,9 +39,7 @@ export interface ILoadSharePointInlineContentOptions {
 
 const DEFAULT_INLINE_HTML_CACHE_TTL_MS = 15000;
 const INLINE_HTML_CACHE_MAX_ENTRIES = 120;
-const DEFAULT_MAX_RETRY_ATTEMPTS = 3;
-const DEFAULT_RETRY_BASE_DELAY_MS = 750;
-const DEFAULT_RETRY_MAX_DELAY_MS = 8000;
+const MAX_CACHED_HTML_CHARS = 2 * 1024 * 1024;
 const inlineHtmlCache = new Map<string, IInlineHtmlCacheEntry>();
 const inlineHtmlInFlightRequests = new Map<string, Promise<string>>();
 
@@ -97,12 +95,17 @@ async function loadSharePointFileContent(
   options?: ILoadSharePointInlineContentOptions,
   renderMode: InlineHtmlRenderMode = 'SrcDoc',
 ): Promise<string> {
+  throwIfReportAborted(options?.signal);
   const serverRelativePath = getServerRelativePathForSharePointFile(sourceUrl, pageUrl);
 
   if (!serverRelativePath) {
     throw new Error(
       'SharePoint file API mode requires a same-tenant URL or a site-relative URL.',
     );
+  }
+
+  if (options?.validationOptions && !isUrlAllowed(sourceUrl, options.validationOptions)) {
+    throw new Error('The report URL is invalid or not allowed.');
   }
 
   const cacheKey = buildInlineHtmlCacheKey(
@@ -122,7 +125,7 @@ async function loadSharePointFileContent(
     options?.rewriteInlineAnchorAllowedPathPrefixes || [],
     options?.rewriteInlineAnchorDeepLinkQueryParamName || '',
     options?.rewriteInlineAnchorPreservedHostQueryParamNames || [],
-  );
+  ) + `|${options?.maxInflatedBytes ?? ''}|${JSON.stringify(options?.validationOptions || {})}`;
   const bypassCache = options?.bypassCache === true;
   const cacheTtlMs = normalizeCacheTtlMs(options?.cacheTtlMs);
   const useResponseCache = !bypassCache && cacheTtlMs > 0;
@@ -134,13 +137,16 @@ async function loadSharePointFileContent(
     }
   }
 
-  if (useResponseCache) {
+  // A caller's abort signal and progress belong to that caller only.
+  const shareInFlight = useResponseCache && !options?.signal && !options?.onGzipProgress;
+  if (shareInFlight) {
     const inFlightRequest = inlineHtmlInFlightRequests.get(cacheKey);
     if (inFlightRequest) {
       return inFlightRequest;
     }
   }
 
+  let isGzip = false;
   const loadRequest = loadSharePointInlineHtmlFromApi(
     spHttpClient,
     webAbsoluteUrl,
@@ -148,22 +154,28 @@ async function loadSharePointFileContent(
     baseUrlForRelativeLinks,
     pageUrl,
     spHttpClientConfiguration,
-    options,
+    {
+      ...options,
+      onGzipProgress: (progress) => {
+        isGzip = true;
+        options?.onGzipProgress?.(progress);
+      },
+    },
     renderMode,
   )
     .then((preparedHtml) => {
-      if (useResponseCache) {
+      if (useResponseCache && !isGzip && preparedHtml.length <= MAX_CACHED_HTML_CHARS) {
         setCachedInlineHtml(cacheKey, preparedHtml, cacheTtlMs);
       }
       return preparedHtml;
     })
     .finally(() => {
-      if (useResponseCache) {
+      if (shareInFlight) {
         inlineHtmlInFlightRequests.delete(cacheKey);
       }
     });
 
-  if (useResponseCache) {
+  if (shareInFlight) {
     inlineHtmlInFlightRequests.set(cacheKey, loadRequest);
   }
 
@@ -186,26 +198,9 @@ async function loadSharePointInlineHtmlFromApi(
   options?: ILoadSharePointInlineContentOptions,
   renderMode: InlineHtmlRenderMode = 'SrcDoc',
 ): Promise<string> {
-  const apiUrl = buildSharePointFileByPathApiUrl(
-    webAbsoluteUrl,
-    serverRelativePath,
-    '/$value',
+  const html = await readSharePointReport(
+    spHttpClient, webAbsoluteUrl, serverRelativePath, spHttpClientConfiguration, options,
   );
-
-  const response: SPHttpClientResponse = await getInlineHtmlResponseWithRetry(
-    spHttpClient,
-    apiUrl,
-    spHttpClientConfiguration,
-    options,
-  );
-
-  if (!response.ok) {
-    throw new Error(
-      `SharePoint API returned ${response.status} ${response.statusText || ''}`.trim(),
-    );
-  }
-
-  const html = await response.text();
   if (!html || html.trim().length === 0) {
     throw new Error('SharePoint API returned empty HTML content.');
   }
@@ -222,6 +217,7 @@ async function loadSharePointInlineHtmlFromApi(
     },
   );
 
+  throwIfReportAborted(options?.signal);
   if (renderMode === 'BlobUrl') {
     return prepareInlineHtmlForBlobUrl(htmlWithInlinedScripts, baseUrlForRelativeLinks, pageUrl, {
       rewriteInlineAnchorHrefs: options?.rewriteInlineAnchorHrefs === true,
@@ -253,71 +249,19 @@ async function loadSharePointInlineHtmlFromApi(
   });
 }
 
-async function getInlineHtmlResponseWithRetry(
+export async function loadSharePointReportForDownload(
   spHttpClient: SPHttpClient,
-  apiUrl: string,
-  spHttpClientConfiguration?: unknown,
-  options?: ILoadSharePointInlineContentOptions,
-): Promise<SPHttpClientResponse> {
-  const maxRetryAttempts = normalizeMaxRetryAttempts(options?.maxRetryAttempts);
-  const retryBaseDelayMs = normalizeRetryDelayMs(
-    options?.retryBaseDelayMs,
-    DEFAULT_RETRY_BASE_DELAY_MS,
-  );
-  const retryMaxDelayMs = normalizeRetryDelayMs(
-    options?.retryMaxDelayMs,
-    DEFAULT_RETRY_MAX_DELAY_MS,
-  );
-  let response: SPHttpClientResponse | undefined;
-
-  for (let attempt = 1; attempt <= maxRetryAttempts; attempt += 1) {
-    try {
-      response = await spHttpClient.get(apiUrl, spHttpClientConfiguration as never, {
-        headers: {
-          Accept: 'text/html,*/*',
-          'Cache-Control': 'no-cache',
-          Pragma: 'no-cache',
-        },
-      });
-    } catch (error) {
-      const isFinalAttempt = attempt >= maxRetryAttempts;
-      if (isFinalAttempt || isAbortRequestError(error)) {
-        throw error;
-      }
-      const computedBackoffMs = getRetryBackoffDelayMs(
-        attempt,
-        retryBaseDelayMs,
-        retryMaxDelayMs,
-      );
-      await sleep(computedBackoffMs);
-      continue;
-    }
-
-    if (response.ok) {
-      return response;
-    }
-
-    const isFinalAttempt = attempt >= maxRetryAttempts;
-    if (isFinalAttempt || !isRetryableStatusCode(response.status)) {
-      return response;
-    }
-
-    const retryAfterMs = tryGetRetryAfterDelayMs(response);
-    const boundedRetryAfterMs = clampRetryAfterDelayMs(retryAfterMs, retryMaxDelayMs);
-    const computedBackoffMs = getRetryBackoffDelayMs(
-      attempt,
-      retryBaseDelayMs,
-      retryMaxDelayMs,
-    );
-    const delayMs = boundedRetryAfterMs !== undefined ? boundedRetryAfterMs : computedBackoffMs;
-    await sleep(delayMs);
+  webAbsoluteUrl: string,
+  sourceUrl: string,
+  pageUrl: string,
+  spHttpClientConfiguration: unknown,
+  options: ILoadSharePointInlineContentOptions,
+): Promise<string> {
+  const path = getServerRelativePathForSharePointFile(sourceUrl, pageUrl);
+  if (!path || !options.validationOptions || !isUrlAllowed(sourceUrl, options.validationOptions)) {
+    throw new Error('The report URL is invalid or not allowed.');
   }
-
-  if (!response) {
-    throw new Error('SharePoint API call did not produce a response.');
-  }
-
-  return response;
+  return readSharePointReport(spHttpClient, webAbsoluteUrl, path, spHttpClientConfiguration, options);
 }
 
 function tryGetCachedInlineHtml(cacheKey: string): string | undefined {
@@ -380,129 +324,6 @@ function normalizeCacheTtlMs(cacheTtlMs?: number): number {
   }
 
   return Math.round(cacheTtlMs);
-}
-
-function normalizeMaxRetryAttempts(value?: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return DEFAULT_MAX_RETRY_ATTEMPTS;
-  }
-
-  const rounded = Math.floor(value);
-  if (rounded <= 1) {
-    return 1;
-  }
-
-  if (rounded > 5) {
-    return 5;
-  }
-
-  return rounded;
-}
-
-function normalizeRetryDelayMs(value: number | undefined, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-
-  if (value <= 0) {
-    return 0;
-  }
-
-  return Math.round(value);
-}
-
-function isRetryableStatusCode(statusCode: number): boolean {
-  return statusCode === 429 || statusCode === 502 || statusCode === 503 || statusCode === 504;
-}
-
-function tryGetRetryAfterDelayMs(response: SPHttpClientResponse): number | undefined {
-  const headers = response.headers;
-  const retryAfterRaw = headers?.get?.('Retry-After');
-  if (!retryAfterRaw) {
-    return undefined;
-  }
-
-  const retryAfter = retryAfterRaw.trim();
-  if (!retryAfter) {
-    return undefined;
-  }
-
-  const retryAfterSeconds = Number(retryAfter);
-  if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0) {
-    return Math.round(retryAfterSeconds * 1000);
-  }
-
-  const retryDateMs = Date.parse(retryAfter);
-  if (!Number.isFinite(retryDateMs)) {
-    return undefined;
-  }
-
-  const deltaMs = retryDateMs - Date.now();
-  if (deltaMs <= 0) {
-    return 0;
-  }
-
-  return Math.round(deltaMs);
-}
-
-function getRetryBackoffDelayMs(
-  attempt: number,
-  retryBaseDelayMs: number,
-  retryMaxDelayMs: number,
-): number {
-  if (retryBaseDelayMs <= 0) {
-    return 0;
-  }
-
-  const exponent = Math.max(0, attempt - 1);
-  const computedDelay = retryBaseDelayMs * Math.pow(2, exponent);
-  if (retryMaxDelayMs <= 0) {
-    return Math.round(computedDelay);
-  }
-
-  return Math.round(Math.min(computedDelay, retryMaxDelayMs));
-}
-
-function clampRetryAfterDelayMs(delayMs: number | undefined, retryMaxDelayMs: number): number | undefined {
-  if (delayMs === undefined) {
-    return undefined;
-  }
-
-  if (delayMs <= 0) {
-    return 0;
-  }
-
-  if (retryMaxDelayMs <= 0) {
-    return 0;
-  }
-
-  return Math.round(Math.min(delayMs, retryMaxDelayMs));
-}
-
-function isAbortRequestError(error: unknown): boolean {
-  const source = error as
-    | {
-        name?: unknown;
-        code?: unknown;
-      }
-    | undefined;
-  const name = typeof source?.name === 'string' ? source.name.toLowerCase() : '';
-  if (name === 'aborterror') {
-    return true;
-  }
-
-  const code = typeof source?.code === 'string' ? source.code.toUpperCase() : '';
-  return code === 'ABORT_ERR';
-}
-
-function sleep(delayMs: number): Promise<void> {
-  if (delayMs <= 0) {
-    return Promise.resolve();
-  }
-
-  return new Promise((resolve) => {
-    setTimeout(resolve, delayMs);
-  });
 }
 
 function getServerRelativePathForSharePointFile(
