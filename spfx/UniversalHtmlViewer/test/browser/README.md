@@ -23,7 +23,7 @@ The large option generates a 150.7 MB PSWriteHTML-style inventory with paged tab
 
 | Browser | Plain time | Gzip time | Plain working set peak | Gzip working set peak |
 | --- | ---: | ---: | ---: | ---: |
-| Chromium 153 | 884 ms | 659 ms | 1,261 MiB | 1,382 MiB |
-| WebKit 26.6 | 1,549 ms | 1,344 ms | 1,961 MiB | 1,941 MiB |
+| Chromium 153 | 837 ms | 668 ms | 1,201 MiB | 1,374 MiB |
+| WebKit 26.6 | 1,456 ms | 1,266 ms | 1,849 MiB | 1,967 MiB |
 
 These are individual Windows loopback runs. Results depend on the machine, browser, network, and report. The measurements do not run as CI limits.

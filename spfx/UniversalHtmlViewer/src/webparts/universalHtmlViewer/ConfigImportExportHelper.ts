@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_INFLATED_REPORT_MIB, MAX_INFLATED_REPORT_MIB } from './ReportHtmlResponseHelper';
 import { IUniversalHtmlViewerWebPartProps } from './UniversalHtmlViewerTypes';
 
 const enumValues: Record<string, string[]> = {
@@ -42,7 +43,7 @@ const numberRanges: Record<string, { min: number; max: number }> = {
   iframeLoadTimeoutSeconds: { min: 0, max: 60 },
   refreshIntervalMinutes: { min: 0, max: 120 },
   inlineContentCacheTtlSeconds: { min: 0, max: 300 },
-  maxInflatedReportMiB: { min: 1, max: 512 },
+  maxInflatedReportMiB: { min: 1, max: MAX_INFLATED_REPORT_MIB },
   reportBrowserMaxItems: { min: 1, max: 1000 },
 };
 
@@ -257,7 +258,7 @@ export function buildConfigExport(
     cacheBusterMode: props.cacheBusterMode || 'None',
     cacheBusterParamName: props.cacheBusterParamName || 'v',
     inlineContentCacheTtlSeconds: props.inlineContentCacheTtlSeconds ?? 15,
-    maxInflatedReportMiB: props.maxInflatedReportMiB ?? 256,
+    maxInflatedReportMiB: props.maxInflatedReportMiB ?? DEFAULT_MAX_INFLATED_REPORT_MIB,
     enforceStrictInlineCsp: props.enforceStrictInlineCsp === true,
     inlineExternalScripts: props.inlineExternalScripts === true,
     inlineExternalScriptAllowedHosts: props.inlineExternalScriptAllowedHosts || '',

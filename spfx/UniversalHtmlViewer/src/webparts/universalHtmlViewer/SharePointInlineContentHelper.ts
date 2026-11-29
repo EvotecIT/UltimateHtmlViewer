@@ -42,6 +42,7 @@ const INLINE_HTML_CACHE_MAX_ENTRIES = 120;
 const MAX_CACHED_HTML_CHARS = 2 * 1024 * 1024;
 const inlineHtmlCache = new Map<string, IInlineHtmlCacheEntry>();
 const inlineHtmlInFlightRequests = new Map<string, Promise<string>>();
+const latestCacheLoads = new Map<string, symbol>();
 
 export async function loadSharePointFileContentForInline(
   spHttpClient: SPHttpClient,
@@ -146,6 +147,10 @@ async function loadSharePointFileContent(
     }
   }
 
+  const cacheLoad = Symbol();
+  if (useResponseCache) {
+    latestCacheLoads.set(cacheKey, cacheLoad);
+  }
   let isGzip = false;
   const loadRequest = loadSharePointInlineHtmlFromApi(
     spHttpClient,
@@ -164,13 +169,16 @@ async function loadSharePointFileContent(
     renderMode,
   )
     .then((preparedHtml) => {
-      if (useResponseCache && !isGzip && preparedHtml.length <= MAX_CACHED_HTML_CHARS) {
+      if (latestCacheLoads.get(cacheKey) === cacheLoad && !isGzip && preparedHtml.length <= MAX_CACHED_HTML_CHARS) {
         setCachedInlineHtml(cacheKey, preparedHtml, cacheTtlMs);
       }
       return preparedHtml;
     })
     .finally(() => {
-      if (shareInFlight) {
+      if (latestCacheLoads.get(cacheKey) === cacheLoad) {
+        latestCacheLoads.delete(cacheKey);
+      }
+      if (shareInFlight && inlineHtmlInFlightRequests.get(cacheKey) === loadRequest) {
         inlineHtmlInFlightRequests.delete(cacheKey);
       }
     });
@@ -185,6 +193,7 @@ async function loadSharePointFileContent(
 export function clearInlineHtmlCacheForTests(): void {
   inlineHtmlCache.clear();
   inlineHtmlInFlightRequests.clear();
+  latestCacheLoads.clear();
   clearExternalScriptInliningCacheForTests();
 }
 
@@ -211,6 +220,7 @@ async function loadSharePointInlineHtmlFromApi(
     pageUrl,
     {
       enabled: options?.inlineExternalScripts === true,
+      signal: options?.signal,
       allowedHosts: options?.inlineExternalScriptAllowedHosts,
       cacheTtlMs: options?.cacheTtlMs,
       bypassCache: options?.bypassCache === true,

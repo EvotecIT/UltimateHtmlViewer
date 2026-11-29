@@ -2,7 +2,7 @@
 
 import type { SPHttpClient } from '@microsoft/sp-http';
 import { gzipSync } from 'zlib';
-import { loadSharePointFileContentForInline, loadSharePointReportForDownload } from '../SharePointInlineContentHelper';
+import { clearInlineHtmlCacheForTests, loadSharePointFileContentForInline, loadSharePointReportForDownload } from '../SharePointInlineContentHelper';
 import { getGzipReportDownloadName } from '../ReportFileExtensionHelper';
 import { isUrlAllowed, UrlValidationOptions } from '../UrlHelper';
 
@@ -31,6 +31,24 @@ function clientReturning(...responses: Response[]): { client: SPHttpClient; get:
 }
 
 describe('SharePoint gzip reports', () => {
+  it('keeps the newer cached report when an independent older load finishes last', async () => {
+    clearInlineHtmlCacheForTests();
+    let finishOlder: (value: Response) => void;
+    const olderResponse = new Promise<Response>((resolve) => { finishOlder = resolve; });
+    const response = (title: string): Response => new Response(`<html><head><title>${title}</title></head></html>`);
+    const get = jest.fn().mockReturnValueOnce(olderResponse).mockResolvedValueOnce(response('Newer'));
+    const load = (signal?: AbortSignal): Promise<string> => loadSharePointFileContentForInline(
+      { get } as unknown as SPHttpClient, web, encodedPath, encodedPath, page, undefined, { signal },
+    );
+
+    const older = load(new AbortController().signal);
+    await expect(load(new AbortController().signal)).resolves.toContain('<title>Newer</title>');
+    finishOlder(response('Older'));
+    await expect(older).resolves.toContain('<title>Older</title>');
+    await expect(load()).resolves.toContain('<title>Newer</title>');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   it('renders an authorized gzip sibling after a 404 and downloads the expanded original separately', async () => {
     const { client, get } = clientReturning(new Response(null, { status: 404 }), gzipResponse(), gzipResponse());
     const result = await loadSharePointFileContentForInline(client, web, encodedPath, encodedPath, page, undefined, {

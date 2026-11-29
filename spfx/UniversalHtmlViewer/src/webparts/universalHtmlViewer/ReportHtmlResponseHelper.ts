@@ -2,7 +2,8 @@ import { isGzipReportPath } from './ReportFileExtensionHelper';
 
 const MIB = 1024 * 1024;
 export const DEFAULT_MAX_INFLATED_REPORT_MIB = 256;
-export const MAX_INFLATED_REPORT_MIB = 512;
+// Leave room below the browser string ceiling for the viewer's HTML preparation.
+export const MAX_INFLATED_REPORT_MIB = 384;
 const CHARSET_SAMPLE_BYTES = 1024;
 const COMPRESSED_CHUNK_BYTES = 8 * 1024;
 type BodyBytes = Uint8Array<ArrayBuffer>;
@@ -26,9 +27,9 @@ export class GzipReportError extends Error {
 }
 
 export function getInflatedReportLimitBytes(mib?: number): number {
-  return (typeof mib === 'number' && Number.isFinite(mib) && mib >= 1
-    ? Math.min(MAX_INFLATED_REPORT_MIB, Math.floor(mib))
-    : DEFAULT_MAX_INFLATED_REPORT_MIB) * MIB;
+  const limit = typeof mib === 'number' && Number.isFinite(mib) && mib >= 1
+    ? Math.min(MAX_INFLATED_REPORT_MIB, mib) : DEFAULT_MAX_INFLATED_REPORT_MIB;
+  return Math.floor(limit * MIB);
 }
 
 export function throwIfReportAborted(signal?: AbortSignal): void {
@@ -160,7 +161,9 @@ async function decodeInflatedHtml(
   contentType: string,
   options: IReportHtmlReadOptions,
 ): Promise<string> {
-  const limit = options.maxInflatedBytes ?? getInflatedReportLimitBytes();
+  const limit = Math.min(
+    options.maxInflatedBytes ?? getInflatedReportLimitBytes(), MAX_INFLATED_REPORT_MIB * MIB,
+  );
   const reader = stream.getReader();
   const sample = new Uint8Array(CHARSET_SAMPLE_BYTES);
   const textChunks: string[] = [];
@@ -176,7 +179,9 @@ async function decodeInflatedHtml(
         result = await reader.read();
       } catch {
         throwIfReportAborted(options.signal);
-        throw new GzipReportError('The gzip report is corrupt, incomplete, or could not be read.');
+        throw new GzipReportError(
+          'The gzip report could not be expanded. It may be corrupt, incomplete, or contain multiple gzip members.',
+        );
       }
       throwIfReportAborted(options.signal);
       if (result.done) {
@@ -211,7 +216,14 @@ async function decodeInflatedHtml(
       return getReportDecoder(prefix, contentType).decode(prefix);
     }
     textChunks.push(decoder.decode());
-    return textChunks.join('');
+    try {
+      return textChunks.join('');
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw new GzipReportError('The expanded gzip report is too large for this browser to render.');
+      }
+      throw error;
+    }
   } finally {
     // Cancel on limit or abort. Do not await pipe cancellation, which may wait
     // for an upstream read. The outer reader closes the network body.
@@ -231,11 +243,8 @@ function getReportDecoder(prefix: Uint8Array, contentType: string): TextDecoder 
     return new TextDecoder('utf-16be');
   }
 
-  const getCharset = (value: string): string | undefined =>
-    /\bcharset\s*=\s*["']?([\w-]+)/i.exec(value)?.[1];
-  const head = new TextDecoder('windows-1252').decode(prefix).replace(/<!--[\s\S]*?-->/g, '');
-  const meta = head.match(/<meta\b[^>]*>/gi)?.map(getCharset).find(Boolean);
-  for (const charset of [getCharset(contentType), meta]) {
+  const head = new TextDecoder('windows-1252').decode(prefix);
+  for (const charset of [getContentTypeCharset(contentType), ...getMetaCharsets(head)]) {
     if (charset) {
       try {
         return new TextDecoder(charset);
@@ -245,4 +254,34 @@ function getReportDecoder(prefix: Uint8Array, contentType: string): TextDecoder 
     }
   }
   return new TextDecoder();
+}
+
+function getContentTypeCharset(value: string): string | undefined {
+  return /(?:^|;)\s*charset\s*=\s*["']?([\w-]+)/i.exec(value)?.[1];
+}
+
+function getMetaCharsets(head: string): string[] {
+  const charsets: string[] = [];
+  // Skip comments and consume each tag as a whole so a quoted attribute cannot look like a meta tag.
+  const tags = /<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w:-]*)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+  for (let tag = tags.exec(head); tag; tag = tags.exec(head)) {
+    if (tag[1]?.toLowerCase() !== 'meta' || tag[0].startsWith('</')) {
+      continue;
+    }
+    const attributes = new Map<string, string>();
+    const pattern = /([^\s/='"><]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g;
+    for (let attr = pattern.exec(tag[2]); attr; attr = pattern.exec(tag[2])) {
+      const name = attr[1].toLowerCase();
+      if (!attributes.has(name)) {
+        attributes.set(name, attr[2] ?? attr[3] ?? attr[4] ?? '');
+      }
+    }
+    const charset = attributes.get('charset') ||
+      (attributes.get('http-equiv')?.toLowerCase() === 'content-type'
+        ? getContentTypeCharset(attributes.get('content') || '') : undefined);
+    if (charset) {
+      charsets.push(charset);
+    }
+  }
+  return charsets;
 }

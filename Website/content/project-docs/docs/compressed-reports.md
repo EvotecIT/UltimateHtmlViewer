@@ -12,7 +12,7 @@ Store a report as `report.html.gz` or `report.htm.gz` to reduce the file size in
 2. Choose **SharePoint file content** or **SharePoint file blob URL** in the web part. Set the source to the compressed file, or pick it in the report browser.
 3. To share a particular report in the viewer, enable the page query override and use **Open in new tab**. The new tab loads the viewer with the report selected. **Download HTML** saves a local, expanded copy.
 
-An extension list that allows `.html` or `.htm` also allows its gzip form. You can list `.html.gz` and `.htm.gz` individually. The viewer limits expanded gzip reports to **256 MiB** by default. To adjust it, set **Maximum expanded gzip report size (MiB)** or `maxInflatedReportMiB` in the viewer configuration. The supported range is 1–512 MiB. Use a current browser with gzip support through `DecompressionStream`. The loading indicator shows bytes expanded as the report opens and offers a **Cancel** button.
+An extension list that allows `.html` or `.htm` also allows its gzip form. You can list `.html.gz` and `.htm.gz` individually. The viewer limits expanded gzip reports to **256 MiB** by default. To adjust it, set **Maximum expanded gzip report size (MiB)** or `maxInflatedReportMiB` in the viewer configuration. The supported range is 1–384 MiB. Use a current browser with gzip support through `DecompressionStream`. The loading indicator shows bytes expanded as the report opens and offers a **Cancel** button.
 
 ## Publish a file or folder
 
@@ -25,6 +25,8 @@ Run the helper with PnP.PowerShell and the Entra application you use for SharePo
 ```
 
 Pass the report directory as `-Path` to publish a folder. The helper appends `.gz` to each HTML file and preserves relative paths. CSS, JavaScript, images and JSON manifests are uploaded as-is. Set the web part to the compressed entry page. When an allowed link or nested iframe asks for an original HTML path and SharePoint returns 404, the viewer looks for the gzip file in the same folder. The original HTML takes precedence if both copies exist. SharePoint permissions still apply to each request.
+
+Use a single gzip member per report. If a browser rejects a file made by concatenating gzip members, run the publishing helper on the original HTML to produce a single member.
 
 The helper can replace files with matching destination names. Use `-WhatIf` to preview an upload, or `-OutputDirectory ./StagedReport` in place of the SharePoint parameters to stage the files locally. Nested iframe hydration uses the viewer's existing same-origin access. A script-only sandbox supports the navigation bridge and limits host access to nested frame documents.
 

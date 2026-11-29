@@ -47,6 +47,18 @@ describe('reading report HTML', () => {
     await expect(readReportHtml(new Response(gzip(legacyBytes)), '/report.html.gz')).resolves.toBe(markup);
   });
 
+  it('ignores charset text in unrelated meta attributes', async () => {
+    const markup = '<meta name="description" content="Example: charset=windows-1252">' +
+      '<meta charset="utf-8"><p>café</p>';
+    await expect(readReportHtml(new Response(gzip(markup)), '/report.html.gz')).resolves.toBe(markup);
+  });
+
+  it('recognizes a legacy content-type declaration with the pragma after content', async () => {
+    const markup = '<meta content="text/html; charset=windows-1252" http-equiv="Content-Type"><p>Résumé</p>';
+    await expect(readReportHtml(new Response(gzip(Buffer.from(markup, 'latin1'))), '/report.html.gz'))
+      .resolves.toBe(markup);
+  });
+
   it('gives the BOM precedence over a conflicting response charset', async () => {
     const encoded = Buffer.from('\uFEFF' + report, 'utf16le');
     const response = new Response(gzip(encoded), {
@@ -102,6 +114,16 @@ describe('reading report HTML', () => {
     const response = new Response(gzip(report));
     await expect(readReportHtml(response.clone(), '/report.html.gz', { maxInflatedBytes: bytes })).resolves.toBe(report);
     await expect(readReportHtml(response, '/report.html.gz', { maxInflatedBytes: bytes - 1 })).rejects.toThrow('inflated size limit');
-    expect(getInflatedReportLimitBytes(1000)).toBe(512 * 1024 * 1024);
+
+  });
+
+  it('honors fractional MiB settings and caps the configurable maximum', async () => {
+    const mib = 1024 * 1024;
+    const markup = 'x'.repeat(1.25 * mib);
+    const response = new Response(gzip(markup));
+    await expect(readReportHtml(response, '/report.html.gz', {
+      maxInflatedBytes: getInflatedReportLimitBytes(1.5),
+    })).resolves.toHaveLength(markup.length);
+    expect(getInflatedReportLimitBytes(1000)).toBe(384 * mib);
   });
 });
