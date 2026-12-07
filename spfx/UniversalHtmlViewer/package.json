@@ -100,11 +100,9 @@
     "nanoid@^3.0.0": "3.3.18",
     "minimatch@>=7 <12": "11.0.10",
     "glob": "14.0.6",
-    "rimraf@3.0.2": {
-      "glob": "7.2.3"
+    "file-entry-cache@6.0.1": {
+      "flat-cache": "4.0.1"
     },
-    "test-exclude@6.0.0": {
-      "glob": "7.2.3"
-    }
+    "babel-plugin-istanbul@^7.0.0": "8.0.0"
   }
 }
