@@ -74,7 +74,7 @@
     "minimatch@^3.0.0": "3.1.4",
     "minimatch@^5.0.0": "5.1.8",
     "test-exclude@7.0.2": {
-      "minimatch": "11.0.8",
+      "minimatch": "11.0.10",
       "glob": "14.0.6"
     },
     "node-forge": "1.4.4",
@@ -98,7 +98,7 @@
     },
     "websocket-driver": "0.8.3",
     "nanoid@^3.0.0": "3.3.18",
-    "minimatch@>=7 <12": "11.0.8",
+    "minimatch@>=7 <12": "11.0.10",
     "glob": "14.0.6",
     "rimraf@3.0.2": {
       "glob": "7.2.3"
