@@ -82,7 +82,7 @@
     "path-to-regexp": "0.1.13",
     "picomatch@^4.0.0": "4.0.4",
     "postcss": "8.5.23",
-    "postcss-selector-parser": "7.1.6",
+    "postcss-selector-parser": "7.1.8",
     "qs": "6.16.1",
     "request": "npm:@cypress/request@3.0.0",
     "semver@6": "6.3.2",
